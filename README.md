@@ -276,4 +276,4 @@ test/test_logic/  pio test -e native
 
 ## License
 
-MIT. Copyright (c) 2026 Nova Driscoll.
+MIT

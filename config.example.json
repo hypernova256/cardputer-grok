@@ -1,0 +1,22 @@
+{
+  "wifi": [
+    {"ssid": "home", "password": "PASTE_WIFI_PASSWORD"},
+    {"ssid": "phone-hotspot", "password": "PASTE_OTHER_WIFI_PASSWORD"}
+  ],
+  "xai_api_key": "xai-PASTE",
+  "model": "grok-4.7",
+  "stt_language": "en",
+  "tts_voice": "eve",
+  "tts_language": "en",
+  "webhook_url": "https://example.com/your-routine-webhook",
+  "webhook_header_name": "Authorization",
+  "webhook_header_value": "Bearer PASTE_THE_SENDER_KEY",
+  "ntfy_base_url": "https://ntfy.example.com",
+  "ntfy_topic": "cardputer",
+  "ntfy_token": "tk_PASTE",
+  "volume": 6,
+  "key_click": false,
+  "sent_chime": true,
+  "reply_chime": true,
+  "speak_replies": false
+}

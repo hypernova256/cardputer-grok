@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 
 #include "wav.h"
 

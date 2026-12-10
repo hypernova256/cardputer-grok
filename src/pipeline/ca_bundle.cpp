@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 //
 // ESP-IDF certificate bundle (cacrt_all.pem from ESP-IDF v4.4.7), packed by
 // components/mbedtls/esp_crt_bundle/gen_crt_bundle.py. WiFiClientSecure on

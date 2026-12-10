@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 
 #include "tasks.h"
 
@@ -18,7 +18,7 @@ int tasks_pending(const Task* tasks, int count) {
     return n;
 }
 
-int tasks_add(Task* tasks, int count, const char* id, const char* text) {
+int tasks_add(Task* tasks, int count, const char* id, const char* text, bool chat) {
     if (!id || !id[0]) {
         return -1;
     }
@@ -26,6 +26,7 @@ int tasks_add(Task* tasks, int count, const char* id, const char* text) {
         if (tasks[i].state == TaskState::Empty) {
             memset(&tasks[i], 0, sizeof tasks[i]);
             tasks[i].state = TaskState::Pending;
+            tasks[i].chat = chat;
             copy_str(tasks[i].id, sizeof tasks[i].id, id);
             const char* src = text ? text : "";
             size_t w = 0;
@@ -106,13 +107,35 @@ void format_request_id(uint32_t n, char out[8]) {
     out[4] = 0;
 }
 
-bool build_task_json(char* dst, size_t cap, const char* id, const char* text) {
+bool build_webhook_json(char* dst, size_t cap, const char* id, const char* kind, const char* text,
+                        const WebhookTurn* ctx, int nctx) {
     Buf b;
     buf_init(&b, dst, cap);
     buf_adds(&b, "{\"id\":");
     buf_add_json_str(&b, id ? id : "");
+    buf_adds(&b, ",\"kind\":");
+    buf_add_json_str(&b, kind && kind[0] ? kind : "task");
     buf_adds(&b, ",\"text\":");
     buf_add_json_str(&b, text ? text : "");
-    buf_adds(&b, ",\"source\":\"cardputer\"}");
+    buf_adds(&b, ",\"source\":\"cardputer\"");
+    if (ctx && nctx > 0) {
+        buf_adds(&b, ",\"context\":[");
+        for (int i = 0; i < nctx; ++i) {
+            if (i) {
+                buf_add(&b, ',');
+            }
+            buf_adds(&b, "{\"role\":");
+            buf_add_json_str(&b, ctx[i].role ? ctx[i].role : "user");
+            buf_adds(&b, ",\"content\":");
+            buf_add_json_str(&b, ctx[i].content ? ctx[i].content : "");
+            buf_add(&b, '}');
+        }
+        buf_add(&b, ']');
+    }
+    buf_add(&b, '}');
     return b.ok;
+}
+
+bool build_task_json(char* dst, size_t cap, const char* id, const char* text) {
+    return build_webhook_json(dst, cap, id, "task", text, 0, 0);
 }

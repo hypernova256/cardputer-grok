@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 //
 // Sizes shared by the firmware and the native tests. The Stamp-S3A has no
 // PSRAM, so these are the memory budget, not suggestions.

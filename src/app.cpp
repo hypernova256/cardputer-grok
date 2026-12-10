@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 //
 // Bot mode is the home screen. A typed line is sent with Enter. Hold Opt to
 // talk; release, then Enter sends the transcript and Esc drops it. Grok chat
@@ -38,6 +38,36 @@ static char s_stream[kHistoryChars + 1];
 static bool s_streaming = false;
 static char s_tts[kTtsMaxChars + 1];
 static bool s_tts_wait = false;
+static bool s_voice_hinted = false;
+static int s_spin = 0;
+static uint32_t s_spin_ms = 0;
+
+static const char* kVoiceHint = "voice needs an xAI API key";
+
+static void say(const char* text);
+
+static void voice_hint() {
+    say(kVoiceHint);
+    s_voice_hinted = true;
+}
+
+static bool chat_waiting() {
+    for (int i = 0; i < kMaxPending; ++i) {
+        if (s_tasks[i].state == TaskState::Pending && s_tasks[i].chat) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void make_id(char id[8]) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        format_request_id(esp_random() + (uint32_t)attempt, id);
+        if (tasks_find(s_tasks, kMaxPending, id) < 0) {
+            return;
+        }
+    }
+}
 static bool s_cursor = true;
 static uint32_t s_cursor_ms = 0;
 static int s_battery = -1;
@@ -65,6 +95,12 @@ static void say_warn(const char* text) {
 static void maybe_speak(const char* text) {
 #if CARDPUTER_GROK_ENABLE_TTS
     if (!s_prefs.speak_replies || !text || !text[0]) {
+        return;
+    }
+    if (!s_cfg_ok || !net_has_api_key()) {
+        if (!s_voice_hinted) {
+            voice_hint();
+        }
         return;
     }
     prepare_tts_text(s_tts, sizeof s_tts, text);
@@ -130,6 +166,11 @@ static bool apply_toggle(CommandKind kind, const Command& cmd) {
         *flag = !*flag;
     } else {
         *flag = cmd.on;
+    }
+    if (kind == CommandKind::Voice && *flag && s_cfg_ok && !net_has_api_key()) {
+        *flag = false;
+        voice_hint();
+        return true;
     }
 #if !CARDPUTER_GROK_ENABLE_TTS
     if (kind == CommandKind::Voice && *flag) {
@@ -238,7 +279,11 @@ static void send_current_line() {
         say_warn(net_wifi_busy() ? "wifi..." : "no wifi");
         return;
     }
-    if (s_mode == RunMode::Grok) {
+    if (s_mode == RunMode::Grok && !net_account_mode()) {
+        if (!net_has_api_key()) {
+            say_warn("api mode needs an xAI API key");
+            return;
+        }
         if (net_busy()) {
             say_warn("busy");
             return;
@@ -246,7 +291,7 @@ static void send_current_line() {
         char line[kMaxTaskText + 8];
         snprintf(line, sizeof line, "you %s", s_input);
         ui_log(line);
-        if (!net_submit_chat(s_input)) {
+        if (!net_submit_chat(0, s_input)) {
             say_warn("busy");
             return;
         }
@@ -256,13 +301,30 @@ static void send_current_line() {
         s_phase = Phase::Ready;
         return;
     }
-    char id[8];
-    for (int attempt = 0; attempt < 5; ++attempt) {
-        format_request_id(esp_random() + (uint32_t)attempt, id);
-        if (tasks_find(s_tasks, kMaxPending, id) < 0) {
-            break;
+    if (s_mode == RunMode::Grok) {
+        char id[8];
+        make_id(id);
+        int slot = tasks_add(s_tasks, kMaxPending, id, s_input, true);
+        if (slot < 0) {
+            say_warn("too many waiting");
+            return;
         }
+        if (!net_submit_chat(id, s_input)) {
+            tasks_clear(s_tasks, slot);
+            say_warn("busy");
+            return;
+        }
+        char line[kMaxTaskText + 12];
+        snprintf(line, sizeof line, "you %s", s_input);
+        ui_log(line);
+        audio_request_chime(Chime::Sent, s_prefs.sent_chime);
+        pending_count_changed();
+        s_input[0] = 0;
+        s_phase = Phase::Ready;
+        return;
     }
+    char id[8];
+    make_id(id);
     int slot = tasks_add(s_tasks, kMaxPending, id, s_input);
     if (slot < 0) {
         say_warn("too many waiting");
@@ -348,6 +410,10 @@ void app_on_ptt(bool down) {
         }
         if (!s_cfg_ok) {
             say_warn("no config on sd");
+            return;
+        }
+        if (!net_has_api_key()) {
+            voice_hint();
             return;
         }
         if (!net_wifi_up()) {
@@ -474,6 +540,15 @@ static void draw_frame() {
         note = net_stt_clipped() ? "clip" : (net_stt_ready() ? "REC" : "link");
     } else if (s_phase == Phase::WaitStt) {
         note = "stt";
+    } else if (chat_waiting()) {
+        if (now - s_spin_ms > 200) {
+            s_spin = (s_spin + 1) % 4;
+            s_spin_ms = now;
+        }
+        static char spin[2];
+        spin[0] = "|/-\\"[s_spin];
+        spin[1] = 0;
+        note = spin;
     } else if (net_thinking()) {
         note = "think";
     } else if (s_streaming) {
@@ -506,7 +581,9 @@ static void draw_frame() {
         snprintf(pending, sizeof pending, "%s", tail);
     } else {
         int idx = tasks_oldest_pending(s_tasks, kMaxPending);
-        if (idx >= 0) {
+        if (idx >= 0 && s_tasks[idx].chat) {
+            snprintf(pending, sizeof pending, "chat %s", s_tasks[idx].id);
+        } else if (idx >= 0) {
             snprintf(pending, sizeof pending, "wait %s %s", s_tasks[idx].id, s_tasks[idx].preview);
         } else if (s_phase == Phase::WaitStt) {
             snprintf(pending, sizeof pending, "hearing...");
@@ -526,10 +603,12 @@ static void draw_frame() {
         ui_set_hint("enter send   esc drop");
     } else if (s_phase == Phase::Record || s_phase == Phase::WaitStt) {
         ui_set_hint(s_phase == Phase::Record ? "release opt to stop" : "transcribing");
+    } else if (s_mode == RunMode::Grok && net_account_mode()) {
+        ui_set_hint(net_has_api_key() ? "enter asks   opt talk" : "enter asks");
     } else if (s_mode == RunMode::Grok) {
         ui_set_hint("opt talk   enter asks");
     } else {
-        ui_set_hint("opt talk   enter sends");
+        ui_set_hint(net_has_api_key() ? "opt talk   enter sends" : "enter sends");
     }
     ui_draw();
 }
@@ -566,6 +645,9 @@ void app_setup() {
         say("sd:/cardputer-grok/config.json");
     }
     say("type a task, or hold opt");
+    if (s_cfg_ok && s_prefs.speak_replies && !net_has_api_key()) {
+        voice_hint();
+    }
     say("/help");
     if (s_prefs.sent_chime || s_prefs.reply_chime) {
         audio_request_chime(Chime::Boot, true);

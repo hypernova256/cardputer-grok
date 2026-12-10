@@ -32,11 +32,16 @@ static void test_budget(void) {
 }
 
 static void test_json_escape(void) {
-    char buf[64];
+    char buf[256];
     TEST_ASSERT_TRUE(build_task_json(buf, sizeof buf, "ab12", "say \"hi\"\n"));
     TEST_ASSERT_EQUAL_STRING(
-        "{\"id\":\"ab12\",\"text\":\"say \\\"hi\\\"\\n\",\"source\":\"cardputer\"}", buf);
+        "{\"id\":\"ab12\",\"kind\":\"task\",\"text\":\"say \\\"hi\\\"\\n\",\"source\":\"cardputer\"}", buf);
     TEST_ASSERT_FALSE(build_task_json(buf, 8, "ab12", "too long"));
+    WebhookTurn ctx[1] = {{"user", "earlier"}};
+    TEST_ASSERT_TRUE(build_webhook_json(buf, sizeof buf, "ab12", "chat", "now", ctx, 1));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"kind\":\"chat\""));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"role\":\"user\""));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"content\":\"earlier\""));
 }
 
 static void test_chat_body(void) {
@@ -140,7 +145,10 @@ static void test_config_example(void) {
     TEST_ASSERT_EQUAL_STRING("home", cfg.wifi[0].ssid);
     TEST_ASSERT_EQUAL_STRING("grok-4.7", cfg.model);
     TEST_ASSERT_EQUAL_STRING("Authorization", cfg.webhook_header_name);
-    TEST_ASSERT_EQUAL_STRING("cardputer", cfg.ntfy_topic);
+    TEST_ASSERT_EQUAL_INT((int)LinkMode::Account, (int)cfg.link_mode);
+    TEST_ASSERT_EQUAL_STRING("https://ntfy.sh", cfg.ntfy_base_url);
+    TEST_ASSERT_EQUAL_STRING("", cfg.ntfy_token);
+    TEST_ASSERT_EQUAL_STRING("", cfg.xai_api_key);
     TEST_ASSERT_EQUAL_INT(6, cfg.volume);
     TEST_ASSERT_FALSE(cfg.speak_replies);
     TEST_ASSERT_TRUE(cfg.sent_chime);
@@ -159,6 +167,19 @@ static void test_config_example(void) {
 
     TEST_ASSERT_FALSE(config_parse("{\"webhook_url\":\"http://insecure\"}", &cfg, err, sizeof err));
     TEST_ASSERT_NOT_NULL(strstr(err, "https://"));
+
+    TEST_ASSERT_TRUE(config_parse("{}", &cfg, err, sizeof err));
+    TEST_ASSERT_EQUAL_INT((int)LinkMode::Account, (int)cfg.link_mode);
+    TEST_ASSERT_EQUAL_STRING("https://ntfy.sh", cfg.ntfy_base_url);
+    TEST_ASSERT_EQUAL_STRING("", cfg.ntfy_token);
+
+    TEST_ASSERT_TRUE(config_parse("{\"mode\":\"api\",\"ntfy_token\":\"tk_abc\"}", &cfg, err, sizeof err));
+    TEST_ASSERT_EQUAL_INT((int)LinkMode::Api, (int)cfg.link_mode);
+    TEST_ASSERT_EQUAL_STRING("tk_abc", cfg.ntfy_token);
+    TEST_ASSERT_EQUAL_STRING("https://ntfy.sh", cfg.ntfy_base_url);
+
+    TEST_ASSERT_FALSE(config_parse("{\"mode\":\"nope\"}", &cfg, err, sizeof err));
+    TEST_ASSERT_NOT_NULL(strstr(err, "account or api"));
 }
 
 static void test_commands(void) {

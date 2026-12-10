@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 //
 // Speaker and microphone for the Cardputer-ADV. The pipeline never calls
 // these. It hands the app PCM; this file is the only place that touches the

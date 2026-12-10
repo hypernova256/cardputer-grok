@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Copyright (c) 2026 Nova Driscoll
+// Copyright (c) 2026 hypernova256
 
 #pragma once
 
@@ -7,6 +7,10 @@
 #include <stdint.h>
 
 static constexpr int kMaxWifi = 4;
+
+// account: Grok chat and bot tasks both go through the routine webhook.
+// api: /grok talks to api.x.ai directly. Voice still needs xai_api_key either way.
+enum class LinkMode : uint8_t { Account, Api };
 
 struct WifiNet {
     char ssid[33];
@@ -17,6 +21,7 @@ struct WifiNet {
 struct AppConfig {
     WifiNet wifi[kMaxWifi];
     int wifi_count;
+    LinkMode link_mode;
     char xai_api_key[128];
     char model[48];
     char stt_language[12];

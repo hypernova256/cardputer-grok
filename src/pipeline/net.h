@@ -22,9 +22,11 @@ int net_rssi();
 uint32_t net_heap_free();
 uint32_t net_heap_min();
 bool net_busy();
+bool net_has_api_key();
+bool net_account_mode();
 
 bool net_submit_task(const char* id, const char* text);
-bool net_submit_chat(const char* text);
+bool net_submit_chat(const char* id, const char* text);
 bool net_begin_stt();
 void net_push_mic(const int16_t* samples, size_t count);
 void net_finish_stt();

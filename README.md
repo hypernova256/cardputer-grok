@@ -4,7 +4,7 @@ A terminal, on an [M5Stack Cardputer-ADV](https://docs.m5stack.com/en/core/Cardp
 
 The home screen is bot mode. Type a line and press Enter, or hold **opt**, speak, release, then Enter. The device POSTs the task to a Grok Bot routine webhook. The routine does the work and publishes the reply to an ntfy topic. The Cardputer picks that up and can chime, and optionally speak it.
 
-Grok chat is the other screen (`/grok`). It streams a short answer from xAI's public API.
+Grok chat is the other screen (`/grok`). By default it goes through the same routine webhook as a task, so a Grok or X subscription is enough and no xAI API key is required. Set `"mode": "api"` and add a key to stream from the public API instead.
 
 This is an independent project. It uses xAI's public API and Grok Bot's documented routine webhooks. It is not affiliated with, endorsed by, or maintained by xAI.
 
@@ -47,19 +47,36 @@ sequenceDiagram
   participant TTS as xAI TTS
 
   You->>Card: type, or hold opt and speak
-  Card->>STT: PCM over wss://api.x.ai/v1/stt
+  Card->>STT: PCM, only when an API key is set
   STT-->>Card: transcript
   You->>Card: Enter
-  Card->>Hook: POST {"id","text","source":"cardputer"}
+  Card->>Hook: POST id, kind task, text, source
   Hook->>Bot: run starts (HTTP 200 means accepted, not finished)
-  Bot->>Ntfy: POST {"id","text"}
-  Card->>Ntfy: GET /topic/json?poll=1&since=...
+  Bot->>Ntfy: POST id and text
+  Card->>Ntfy: poll every 15s while waiting
   Ntfy-->>Card: reply, matched on id
-  Card->>TTS: optional, POST /v1/tts as PCM
+  Card->>TTS: PCM, only when an API key is set
   TTS-->>Card: play on speaker or headphones
 ```
 
-Grok mode is a separate call, not a bot run:
+`/grok` in the default account mode uses that same webhook, with `"kind":"chat"` and a short `context` list, then waits for the ntfy reply. There is no token streaming. A spinner stays on the status line until the reply arrives.
+
+```mermaid
+sequenceDiagram
+  participant You
+  participant Card as Cardputer
+  participant Hook as Routine webhook
+  participant Bot as Grok Bot run
+  participant Ntfy as ntfy
+
+  You->>Card: /grok, then a line
+  Card->>Hook: POST {"id","kind":"chat","text","context"}
+  Hook->>Bot: run starts
+  Bot->>Ntfy: POST {"id","text"}
+  Ntfy-->>Card: reply drawn in full when it arrives
+```
+
+`"mode": "api"` keeps the direct stream instead:
 
 ```mermaid
 sequenceDiagram
@@ -94,7 +111,7 @@ M5Stack's own PlatformIO snippet is what this project uses: `espressif32@6.7.0`,
 
 [M5Cardputer 1.1.1](https://github.com/m5stack/M5Cardputer) does support this hardware. `Keyboard_Class::begin()` picks `TCA8418KeyboardReader` when `M5.getBoard()` is `board_M5CardputerADV`. Audio goes through M5Unified 0.2.29: `_speaker_enabled_cb_cardputer_adv` and `_microphone_enabled_cb_cardputer_adv` program the ES8311, including headphone-driver register `0x13`. Battery percent uses M5Unified's GPIO10 reading with the ×2 divider. There was no reason to drop down to ESP-IDF.
 
-That 1.1.1 keyboard API reports Fn, Opt, Enter, and backspace (`del`). It does not report the arrow legends. The firmware reads those from the key coordinates, which match the caps: Fn+`` ` `` is Esc, Fn+`;` is volume up, Fn+`.` is volume down, Fn+`,` scrolls back, Fn+`/` scrolls forward.
+That 1.1.1 keyboard API reports Fn, Opt, Enter, and backspace (`del`). It does not report the arrow legends. The firmware reads those from the key coordinates, which match the caps: Fn and backtick is Esc, Fn+`;` is volume up, Fn+`.` is volume down, Fn+`,` scrolls back, Fn+`/` scrolls forward.
 
 ### Speaker and headphone jack
 
@@ -113,9 +130,22 @@ pio device monitor
 
 Download mode, from M5Stack: power switch **OFF**, hold **G0**, plug in USB-C, release G0 after the board powers. Then upload.
 
-`pio test -e native` compiles the parsers on the host. It does not need the board. GitHub Actions runs that test and `pio run`.
+`pio test -e native` compiles the parsers on the host. It does not need the board. GitHub Actions runs that test, builds the firmware, and uploads `cardputer-grok-<version>.bin` (the version string is `kFirmwareVersion` in `src/logic/budget.h`). A tag named `v*` also attaches that file to a GitHub Release. The direct asset URL is what you add as an M5Launcher Favorite, for example `https://github.com/hypernova256/cardputer-grok/releases/download/v0.1.0/cardputer-grok-0.1.0.bin`.
 
 Turn speech off at compile time with `-DCARDPUTER_GROK_ENABLE_TTS=0` in `platformio.ini` if a build or a heap trace says the PCM path is too tight. Chimes stay either way.
+
+The image Launcher installs is `.pio/build/cardputer-adv/firmware.bin`. It is only the application. It does not contain a partition table, OTA data, SPIFFS, or LittleFS. `default_8MB.csv` in `platformio.ini` is used when you flash over USB. Launcher ignores it and creates or picks the app slot itself. Config stays at `/cardputer-grok/config.json` on the SD card. Volume and chime toggles are in `/cardputer-grok/prefs.json` on that same card.
+
+## Install with M5Launcher
+
+This is separate from the USB steps above. [M5Launcher](https://github.com/bmorcelli/Launcher) installs an app by copying a `.bin` onto the SD card and choosing Install. It accepts PlatformIO's app binary and creates or chooses the app partition itself.
+
+1. Format the card FAT32 with an MBR partition table.
+2. Copy `cardputer-grok-<version>.bin` onto the card. The same card holds `/cardputer-grok/config.json`.
+3. Boot Launcher. Open **SD**, select the file, choose **Install**. Or upload it from Launcher's web UI (WUI).
+4. The app image is 1,218,208 bytes (about 1.16 MiB). Launcher needs a free slot at least that large. Partitions are 64 KB aligned, so a 1280 KB slot (0x140000) still has about 90 KB free. Cardputer flash leaves about 6.5 MB for apps, so this is a small slot next to something like Bruce.
+
+USB flashing with `pio run -t upload` is still there if you want it. Download mode: power switch **OFF**, hold **G0**, plug in USB-C, release G0 after the board powers.
 
 ## Config
 
@@ -123,10 +153,11 @@ Copy `config.example.json` to the card as `/cardputer-grok/config.json`. FAT32. 
 
 ```json
 {
+  "mode": "account",
   "wifi": [
     {"ssid": "home", "password": "PASTE_WIFI_PASSWORD"}
   ],
-  "xai_api_key": "xai-PASTE",
+  "xai_api_key": "",
   "model": "grok-4.7",
   "stt_language": "en",
   "tts_voice": "eve",
@@ -134,13 +165,21 @@ Copy `config.example.json` to the card as `/cardputer-grok/config.json`. FAT32. 
   "webhook_url": "https://example.com/your-routine-webhook",
   "webhook_header_name": "Authorization",
   "webhook_header_value": "Bearer PASTE_THE_SENDER_KEY",
-  "ntfy_base_url": "https://ntfy.example.com",
-  "ntfy_topic": "cardputer",
-  "ntfy_token": "tk_PASTE"
+  "ntfy_base_url": "https://ntfy.sh",
+  "ntfy_topic": "cg-PASTE_openssl_rand_hex_16",
+  "ntfy_token": ""
 }
 ```
 
-`ntfy_base_url` is the origin only (`https://host`), no path. The topic is a separate field. `webhook_header_name` and `webhook_header_value` are both configurable. The default matches the current routine panel: the header is `Authorization: Bearer <sender key>`. If the panel shows a different header, paste that name and value and do not change the firmware.
+`mode` is `account` (the default) or `api`. `xai_api_key` is optional. With no key, push-to-talk and spoken replies stay off and the device shows `voice needs an xAI API key`. Chimes still play. No call is made to api.x.ai. With a key, voice works in either mode. `mode` `api` is the direct streaming chat path.
+
+`ntfy_base_url` defaults to `https://ntfy.sh` and is the origin only, no path. `ntfy_token` is optional. The Authorization header is sent only when the token is non-empty, so a later self-hosted server can require one without a firmware change.
+
+`webhook_header_name` and `webhook_header_value` are both configurable. The default matches the current routine panel: the header is `Authorization: Bearer <sender key>`. If the panel shows a different header, paste that name and value and do not change the firmware.
+
+### Account mode and API credit
+
+A Grok account and an X Premium plan do not include Grok API credit. Billing for Grok and for the Grok API is separate: API usage is billed in the Grok Console, and a Grok subscription is billed on grok.com or through the store you bought it from. See [Accounts](https://docs.grok.com/developers/faq/accounts). Account mode is the default so chat and tasks both go through the routine webhook, which uses the Grok Bot you already have, and the device does not spend API credit. Set `"mode": "api"` only when you want streamed chat billed as API usage.
 
 Volume and the chime toggles are stored in `/cardputer-grok/prefs.json`, which the device writes. That file is not a copy of the secrets. Optional `volume`, `key_click`, `sent_chime`, `reply_chime`, and `speak_replies` in `config.json` are the defaults used until prefs exist.
 
@@ -151,7 +190,7 @@ Every URL must be `https://`. The TLS client uses the ESP-IDF 4.4.7 CA bundle (1
 | Key | Action |
 | --- | --- |
 | Type, Enter | Send the line (a task, or a Grok message) |
-| Hold **opt** | Record. Release to transcribe |
+| Hold **opt** | Record, if `xai_api_key` is set. Otherwise one line: voice needs an xAI API key |
 | Enter after speech | Send the transcript |
 | Esc (Fn and the backtick key) | Drop a transcript, cancel a recording, stop speech |
 | Backspace | Delete. Repeats if held |
@@ -177,20 +216,35 @@ A line that starts with `/` is a command, not a task.
 The device only calls the documented webhook. It does not use any private client API.
 
 1. In Grok Bot, add a webhook trigger to the routine and save it. The panel shows the URL (POST to), the sender key, and the full `Authorization: Bearer …` header. Copy those into `webhook_url`, and into `webhook_header_name` / `webhook_header_value`. See [Routine triggers](https://docs.grok.com/grok-bot/routine-triggers).
-2. Store the ntfy token and the topic URL as bot secrets (`NTFY_TOKEN`, `NTFY_URL`). The routine can read secrets. The Cardputer cannot, and should not, see them.
-3. Point the routine at the task, then at ntfy. A prompt that matches the body this firmware sends:
+2. Use the same ntfy topic string in `ntfy_topic` and in the routine's curl. On ntfy.sh that topic is the only secret for the reply path. A self-hosted server can also use `NTFY_TOKEN`.
+3. Point the routine at the body. `kind` is `task` for the home screen and `chat` for `/grok`. Chat may include `context`, the last few short turns.
 
 ```text
-A webhook JSON body arrives with "id", "text", and "source".
-"source" is "cardputer". Do the task in "text".
-Then POST the reply to the ntfy topic URL in the NTFY_URL secret.
-Send header "Authorization: Bearer " plus the NTFY_TOKEN secret.
+A webhook JSON body arrives with "id", "kind", "text", and "source".
+"source" is "cardputer".
+If kind is "task", do the task in "text".
+If kind is "chat", answer "text". When "context" is present it is the
+recent turns, each {"role","content"}. Use it as prior conversation.
+Then POST the reply to https://ntfy.sh/<the same topic as the device>.
+No Authorization header is required on ntfy.sh.
 The body is plain text, not the ntfy JSON publish API, and it must be
 exactly {"id":"<the same id>","text":"<short reply>"}.
 Keep the reply under 300 characters, with no markdown.
+If you move the topic to a server that requires a token, add
+Authorization: Bearer and the NTFY_TOKEN secret.
 ```
 
-The routine can publish with curl. `text/plain` matters: a JSON content type posted at the ntfy root is a different API.
+The routine can publish with curl. `text/plain` matters: a JSON content type posted at the ntfy root is a different API. On ntfy.sh there is no token:
+
+```bash
+TOPIC=cg-$(openssl rand -hex 16)
+curl -s \
+  -H "Content-Type: text/plain" \
+  --data '{"id":"ab12","text":"Next event is standup at 10:30."}' \
+  "https://ntfy.sh/$TOPIC"
+```
+
+Put that same `cg-…` value in `ntfy_topic`. A self-hosted server adds the token header:
 
 ```bash
 curl -s \
@@ -200,26 +254,23 @@ curl -s \
   "$NTFY_URL"
 ```
 
-`$NTFY_URL` is the topic URL, for example `https://ntfy.example.com/cardputer`.
-
 HTTP 200 from the webhook means the run was accepted. It does not mean the run finished. The Cardputer shows `queued ab12` and waits. The reply is done when ntfy delivers a body whose `id` matches. If the body is plain text, it is matched only when exactly one task is waiting. Anything else is shown and left unmatched, so two in-flight tasks cannot get crossed.
 
 ## ntfy
 
-Any ntfy server that speaks the [subscribe API](https://docs.ntfy.sh/subscribe/api/) works. This project assumes yours, behind a Cloudflare Tunnel, with an access token ([publish](https://docs.ntfy.sh/publish/) and token auth).
+The default server is the free public tier at `https://ntfy.sh`, with no account and no token. Generate a long topic and use that exact string in `config.json` and in the routine's curl:
 
 ```bash
-# on the server, or via the ntfy CLI / web UI
-ntfy token add cardputer-device
+openssl rand -hex 16
 ```
 
-Put the `tk_…` value in `ntfy_token`. The device sends `Authorization: Bearer <token>` and polls:
+Prefix it, for example `cg-` plus those 32 hex characters, so it does not collide with a short public name. Anyone who knows the topic can publish and subscribe. On ntfy.sh the topic is the password, and the public server can see message contents. Treat the topic like a secret. Do not put private text in a guessable name.
 
-```text
-GET /cardputer/json?poll=1&since=<last message id>
-```
+To move to a self-hosted server later, change `ntfy_base_url` to that origin and set `ntfy_token`. The device sends `Authorization: Bearer <token>` only when the token is non-empty. Leave the token empty on ntfy.sh.
 
-`poll=1` returns what is cached and closes. That is a normal request, which this chip handles more reliably than a connection that stays open for the JSON stream. Polling starts only while a task is pending, about every two seconds. On boot the device reads `since=latest` once and ignores that message, so old notes do not show up as replies.
+The device polls `GET /<topic>/json?poll=1&since=<last id>` ([subscribe API](https://docs.ntfy.sh/subscribe/api/)). `poll=1` returns the cache and closes, which is a normal request. Polling runs only while something is waiting, every 15 seconds. On boot it reads `since=latest` once and ignores that message.
+
+[ntfy.sh limits](https://docs.ntfy.sh/publish/#limitations) allow an anonymous visitor a burst of 60 requests, then a refill of one request every 5 seconds. Fifteen seconds is one request per 15 seconds, a third of that sustained rate, and only while a task or chat is in flight. The daily message cap on ntfy.sh is 250 published messages, which is the routine's posts, not these polls. HTTP 429 doubles the wait, up to two minutes, then the gap returns to 15 seconds after a successful poll.
 
 ## xAI APIs
 
@@ -276,4 +327,4 @@ test/test_logic/  pio test -e native
 
 ## License
 
-MIT
+MIT. Copyright (c) 2026 hypernova256.

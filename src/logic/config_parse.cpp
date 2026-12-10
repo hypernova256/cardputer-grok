@@ -82,6 +82,22 @@ bool config_parse(const char* json, AppConfig* out, char* err, size_t err_cap) {
         }
     }
     out->wifi_count = count;
+    out->link_mode = LinkMode::Account;
+    char mode_raw[16];
+    copy_str(mode_raw, sizeof mode_raw, doc["mode"] | "account");
+    for (char* p = mode_raw; *p; ++p) {
+        if (*p >= 'A' && *p <= 'Z') {
+            *p = (char)(*p - 'A' + 'a');
+        }
+    }
+    if (strcmp(mode_raw, "account") == 0 || mode_raw[0] == 0) {
+        out->link_mode = LinkMode::Account;
+    } else if (strcmp(mode_raw, "api") == 0) {
+        out->link_mode = LinkMode::Api;
+    } else {
+        copy_str(err, err_cap, "mode must be account or api");
+        return false;
+    }
     copy_str(out->xai_api_key, sizeof out->xai_api_key, doc["xai_api_key"] | "");
     copy_str(out->model, sizeof out->model, doc["model"] | "grok-4.7");
     if (!out->model[0]) {
@@ -98,7 +114,10 @@ bool config_parse(const char* json, AppConfig* out, char* err, size_t err_cap) {
     }
     copy_str(out->webhook_header_value, sizeof out->webhook_header_value,
              doc["webhook_header_value"] | "");
-    copy_str(out->ntfy_base_url, sizeof out->ntfy_base_url, doc["ntfy_base_url"] | "");
+    copy_str(out->ntfy_base_url, sizeof out->ntfy_base_url, doc["ntfy_base_url"] | "https://ntfy.sh");
+    if (!out->ntfy_base_url[0]) {
+        copy_str(out->ntfy_base_url, sizeof out->ntfy_base_url, "https://ntfy.sh");
+    }
     copy_str(out->ntfy_topic, sizeof out->ntfy_topic, doc["ntfy_topic"] | "");
     copy_str(out->ntfy_token, sizeof out->ntfy_token, doc["ntfy_token"] | "");
 

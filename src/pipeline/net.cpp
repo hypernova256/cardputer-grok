@@ -9,7 +9,9 @@
 // ntfy is short HTTPS polls (poll=1), not the open JSON stream. A long-lived
 // chunked response is the first thing that stalls on this Wi-Fi stack, and a
 // stall looks the same as a bot that is still working. Polls run only while
-// a task is pending, every two seconds.
+// a task is pending. The gap is 15 seconds so an anonymous ntfy.sh visitor
+// stays under the published refill of one request per 5 seconds. HTTP 429
+// doubles that gap, up to two minutes.
 
 #include "net.h"
 
@@ -17,6 +19,7 @@
 #include "buf.h"
 #include "ca_bundle.h"
 #include "chat_body.h"
+#include "tasks.h"
 #include "chunked.h"
 #include "http_head.h"
 #include "line_buf.h"
@@ -25,7 +28,6 @@
 #include "seen_ids.h"
 #include "sse.h"
 #include "stt_event.h"
-#include "tasks.h"
 #include "url.h"
 #include "wav.h"
 #include "ws_frame.h"
@@ -94,6 +96,45 @@ static bool s_error_fresh = false;
 static char s_cursor[40];
 static bool s_anchored = false;
 static SeenIds s_seen;
+static char s_chat_ids[kMaxPending][8];
+static int s_chat_id_n = 0;
+// ntfy.sh refills one anonymous request per 5 seconds (burst 60).
+// 15 seconds is a third of that sustained rate. See docs.ntfy.sh/publish.
+static uint32_t s_poll_ms = 15000;
+static bool s_ntfy_backoff = false;
+
+static void remember_chat_id(const char* id) {
+    if (!id || !id[0]) {
+        return;
+    }
+    for (int i = 0; i < s_chat_id_n; ++i) {
+        if (strcmp(s_chat_ids[i], id) == 0) {
+            return;
+        }
+    }
+    if (s_chat_id_n >= kMaxPending) {
+        memmove(s_chat_ids[0], s_chat_ids[1], sizeof s_chat_ids[0] * (s_chat_id_n - 1));
+        --s_chat_id_n;
+    }
+    copy_str(s_chat_ids[s_chat_id_n], sizeof s_chat_ids[0], id);
+    ++s_chat_id_n;
+}
+
+static void hist_push(const char* role, const char* text);
+
+static bool consume_chat_id(const char* id) {
+    if (!id) {
+        return false;
+    }
+    for (int i = 0; i < s_chat_id_n; ++i) {
+        if (strcmp(s_chat_ids[i], id) == 0) {
+            memmove(s_chat_ids[i], s_chat_ids[i + 1], sizeof s_chat_ids[0] * (s_chat_id_n - i - 1));
+            --s_chat_id_n;
+            return true;
+        }
+    }
+    return false;
+}
 
 static void scrub(char* text) {
     const char* secrets[8];
@@ -441,6 +482,9 @@ static void dispatch_note(const NtfyNote& note) {
     if (body.kind == ReplyKind::Empty) {
         return;
     }
+    if (body.has_id && consume_chat_id(body.id)) {
+        hist_push("assistant", body.text);
+    }
     xSemaphoreTake(s_mu, portMAX_DELAY);
     if (s_reply_n < 4) {
         NetReply& slot = s_replies[s_reply_n++];
@@ -468,15 +512,15 @@ static void acc_add(const uint8_t* data, size_t n, void* ctx) {
     }
 }
 
-static void poll_ntfy(bool anchor_only) {
+static int poll_ntfy(bool anchor_only) {
     if (!s_cfg.ntfy_base_url[0] || !s_cfg.ntfy_topic[0]) {
-        return;
+        return 0;
     }
     char path[96];
     const char* since = s_cursor[0] ? s_cursor : "latest";
     if (!ntfy_poll_path(path, sizeof path, s_cfg.ntfy_topic, since)) {
         post_error("bad ntfy topic");
-        return;
+        return 0;
     }
     char url[240];
     join_url(url, sizeof url, s_cfg.ntfy_base_url, path);
@@ -486,19 +530,22 @@ static void poll_ntfy(bool anchor_only) {
     BodyOut out{acc_add, &acc, false};
     char err[64];
     int status = https_call("GET", url, 0, 0, 0, s_cfg.ntfy_token, 0, &out, 8000, err, sizeof err);
+    if (status == 429) {
+        return 429;
+    }
     if (status == 0) {
         if (!anchor_only) {
             post_error(err[0] ? err : "ntfy failed");
         }
-        return;
+        return status;
     }
     if (status == 401 || status == 403) {
         post_error("ntfy auth failed");
-        return;
+        return status;
     }
     if (status < 200 || status >= 300) {
         post_error("ntfy http error");
-        return;
+        return status;
     }
     bool previous = s_anchored;
     if (anchor_only) {
@@ -522,6 +569,30 @@ static void poll_ntfy(bool anchor_only) {
         s_anchored = previous || s_anchored;
     }
     s_rssi = WiFi.RSSI();
+    return status;
+}
+
+static void note_ntfy_status(int status) {
+    if (status == 429) {
+        uint32_t next = s_poll_ms * 2;
+        if (next < 30000) {
+            next = 30000;
+        }
+        if (next > 120000) {
+            next = 120000;
+        }
+        s_poll_ms = next;
+        Serial.printf("ntfy 429, next poll %u ms\n", (unsigned)s_poll_ms);
+        if (!s_ntfy_backoff) {
+            post_error("ntfy busy, backing off");
+            s_ntfy_backoff = true;
+        }
+        return;
+    }
+    if (status >= 200 && status < 300) {
+        s_poll_ms = 15000;
+        s_ntfy_backoff = false;
+    }
 }
 
 struct ChatAcc {
@@ -589,7 +660,7 @@ static void hist_push(const char* role, const char* text) {
 
 static void do_chat(const Job& job) {
     if (!s_cfg.xai_api_key[0]) {
-        post_error("add xai_api_key");
+        post_error("api mode needs an xAI API key");
         return;
     }
     ChatTurn turns[kHistoryTurns * 2 + 1];
@@ -631,6 +702,8 @@ static void do_chat(const Job& job) {
     xSemaphoreGive(s_mu);
 }
 
+static void do_account_chat(const Job& job);
+
 static void do_webhook(const Job& job) {
     if (!s_cfg.webhook_url[0]) {
         post_error("add webhook_url");
@@ -658,6 +731,52 @@ static void do_webhook(const Job& job) {
     } else if (status != 200) {
         scrub(acc.data);
         Serial.printf("webhook http %d\n", status);
+        char msg[48];
+        snprintf(msg, sizeof msg, "webhook http %d", status);
+        post_error(msg);
+    }
+    xSemaphoreTake(s_mu, portMAX_DELAY);
+    copy_str(s_hook_id, sizeof s_hook_id, job.id);
+    s_hook_code = status;
+    s_hook_fresh = true;
+    xSemaphoreGive(s_mu);
+}
+
+static void do_account_chat(const Job& job) {
+    if (!s_cfg.webhook_url[0]) {
+        post_error("add webhook_url");
+        return;
+    }
+    if (!header_name_ok(s_cfg.webhook_header_name) || !header_value_ok(s_cfg.webhook_header_value)) {
+        post_error("bad webhook header");
+        return;
+    }
+    WebhookTurn ctx[4];
+    int nctx = 0;
+    int start = s_hist_n > 4 ? s_hist_n - 4 : 0;
+    for (int i = start; i < s_hist_n && nctx < 4; ++i) {
+        ctx[nctx].role = s_hist[i].role;
+        ctx[nctx].content = s_hist[i].text;
+        ++nctx;
+    }
+    static char body[1800];
+    if (!build_webhook_json(body, sizeof body, job.id, "chat", job.text, ctx, nctx)) {
+        post_error("chat request too big");
+        return;
+    }
+    Acc acc;
+    acc.len = 0;
+    acc.data[0] = 0;
+    BodyOut out{acc_add, &acc, false};
+    char err[64];
+    int status = https_call("POST", s_cfg.webhook_url, "application/json", s_cfg.webhook_header_name,
+                            s_cfg.webhook_header_value, 0, body, &out, 12000, err, sizeof err);
+    if (status == 200) {
+        hist_push("user", job.text);
+        remember_chat_id(job.id);
+    } else if (status == 0) {
+        post_error(err[0] ? err : "webhook failed");
+    } else {
         char msg[48];
         snprintf(msg, sizeof msg, "webhook http %d", status);
         post_error(msg);
@@ -728,7 +847,7 @@ static void do_stt() {
         return;
     }
     if (!s_cfg.xai_api_key[0]) {
-        post_error("add xai_api_key");
+        post_error("voice needs an xAI API key");
         return;
     }
     char language[12];
@@ -1010,7 +1129,7 @@ static void tts_on_body(const uint8_t* data, size_t n, void* ctx) {
 static void do_tts(const Job& job) {
 #if CARDPUTER_GROK_ENABLE_TTS
     if (!s_cfg.xai_api_key[0]) {
-        post_error("add xai_api_key");
+        post_error("voice needs an xAI API key");
         return;
     }
     if (!job.text[0]) {
@@ -1065,7 +1184,7 @@ static void net_task(void*) {
     connect_wifi();
     seen_ids_init(&s_seen);
     if (s_wifi.load()) {
-        poll_ntfy(true);
+        note_ntfy_status(poll_ntfy(true));
     }
     for (;;) {
         if (WiFi.status() != WL_CONNECTED) {
@@ -1082,16 +1201,19 @@ static void net_task(void*) {
         if (xQueueReceive(s_jobs, &job, 0) == pdTRUE) {
             s_busy = true;
             if (job.type == JobType::Task) do_webhook(job);
-            else if (job.type == JobType::Chat) do_chat(job);
+            else if (job.type == JobType::Chat) {
+                if (s_cfg.link_mode == LinkMode::Api) do_chat(job);
+                else do_account_chat(job);
+            }
             else if (job.type == JobType::Stt) do_stt();
             else if (job.type == JobType::Tts) do_tts(job);
             s_busy = false;
             continue;
         }
         static uint32_t last_poll = 0;
-        if (s_pending.load() > 0 && s_wifi.load() && millis() - last_poll > 2000) {
+        if (s_pending.load() > 0 && s_wifi.load() && millis() - last_poll > s_poll_ms) {
             s_busy = true;
-            poll_ntfy(false);
+            note_ntfy_status(poll_ntfy(false));
             s_busy = false;
             last_poll = millis();
         }
@@ -1127,8 +1249,11 @@ uint32_t net_heap_free() { return s_heap_free.load(); }
 uint32_t net_heap_min() { return s_heap_min.load(); }
 bool net_busy() { return s_busy.load(); }
 
+bool net_has_api_key() { return s_cfg.xai_api_key[0] != 0; }
+bool net_account_mode() { return s_cfg.link_mode != LinkMode::Api; }
+
 bool net_submit_task(const char* id, const char* text) { return enqueue(JobType::Task, id, text); }
-bool net_submit_chat(const char* text) { return enqueue(JobType::Chat, 0, text); }
+bool net_submit_chat(const char* id, const char* text) { return enqueue(JobType::Chat, id, text); }
 
 bool net_begin_stt() {
     s_stt_cancel = false;

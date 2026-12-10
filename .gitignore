@@ -1,0 +1,21 @@
+.pio/
+.pioenvs/
+.piolibdeps/
+.vscode/
+.idea/
+.cache/
+build/
+cmake-build-*/
+
+# Secrets and device state. Never commit a real config or prefs file.
+config.json
+**/config.json
+!config.example.json
+prefs.json
+**/prefs.json
+
+*.bin
+*.elf
+*.map
+.DS_Store
+*~

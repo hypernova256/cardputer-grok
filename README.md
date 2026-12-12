@@ -1,30 +1,25 @@
 # cardputer-grok
 
-A terminal, on an [M5Stack Cardputer-ADV](https://docs.m5stack.com/en/core/Cardputer-Adv), for firing tasks at a Grok Bot and, when you want it, chatting with Grok.
+A proof of concept for running Grok and Grok Bot on an ESP32. This build is a terminal on the [M5Stack Cardputer-ADV](https://docs.m5stack.com/en/core/Cardputer-Adv) (ESP32-S3). It is groundwork for a future charm, a small wearable or pocket companion. It is a working prototype, not a product.
 
-The home screen is bot mode. Type a line and press Enter, or hold **opt**, speak, release, then Enter. The device POSTs the task to a Grok Bot routine webhook. The routine does the work and publishes the reply to an ntfy topic. The Cardputer picks that up and can chime, and optionally speak it.
+Grok Bot is an assistant app. The home screen is bot mode. Type a line and press Enter, or hold **opt**, speak, release, then Enter. The device POSTs the task to a Grok Bot routine webhook. The routine does the work and publishes the reply to an ntfy topic. The Cardputer picks that up and can chime, and optionally speak it.
 
-Grok chat is the other screen (`/grok`). By default it goes through the same routine webhook as a task, so a Grok or X subscription is enough and no xAI API key is required. Set `"mode": "api"` and add a key to stream from the public API instead.
+Grok chat is the other screen (`/grok`). By default (`"mode": "account"`) it uses the same routine webhook as a task, so text chat does not need an xAI API key. Set `"mode": "api"` and add a key to stream from the public API instead. Push-to-talk and spoken replies need an xAI API key in either mode.
 
-This is an independent project. It uses xAI's public API and Grok Bot's documented routine webhooks. It is not affiliated with, endorsed by, or maintained by xAI.
+This is an independent hobby project. It uses xAI's public API and Grok Bot's documented routine webhooks. It is not affiliated with, endorsed by, or maintained by xAI.
 
 ## Screenshots
 
-Shots from the device are not in the tree yet. Drop them on these paths when you have the board:
+<!-- ![Cardputer-ADV](docs/screenshots/device.gif) -->
 
-| | |
-| --- | --- |
-| Boot, bot home | `docs/screenshots/boot.png` |
-| Task in flight | `docs/screenshots/pending.png` |
-| Reply on screen | `docs/screenshots/reply.png` |
-| Push-to-talk | `docs/screenshots/ptt.gif` |
+Device photos or a GIF belong in `docs/screenshots/`. Uncomment the line above once a file is there.
 
 ## What it does
 
 - Retro terminal on the 240×135 panel: monospace text, a prompt, a blinking cursor, scrollback, and a status bar (Wi-Fi, battery, mode, pending tasks, volume).
 - **Bot mode** (default). One line, then Enter. That is the whole typed path.
 - **Push-to-talk** for bot mode and Grok mode. Hold **opt**, speak, release. The transcript lands in the prompt. Enter sends it, Esc drops it. You can edit it first.
-- **Grok mode** (`/grok`). Streamed chat against the public API, with a short rolling history.
+- **Grok mode** (`/grok`). In account mode, the same webhook and an ntfy reply, with a short rolling history and no token stream. In api mode, streamed chat against the public API.
 - **Sound.** Key click, sent, and reply chimes, each toggleable. Volume from the keyboard, shown in the status bar, saved across reboots. The same playback path feeds the speaker and the 3.5 mm jack. Optional speech uses xAI text-to-speech and is off until `/voice on`.
 - Config and secrets live on the microSD card. Nothing secret is in this repository, and the firmware does not print secrets on serial.
 
@@ -34,7 +29,7 @@ Two layers, on purpose.
 
 `src/logic` and `src/pipeline` are the portable round trip: parse config, parse commands, parse SSE and ntfy, match a reply to a request id, open one TLS connection, POST the webhook, poll ntfy, stream speech-to-text, and pull PCM for speech. They do not include the display, the keyboard, or the codec.
 
-`src/cardputer` is the ADV: the terminal, the TCA8418 keyboard, the ES8311 microphone and speaker. A later screenless "charm" (ESP32-S3, one push-to-talk button, a round display) would replace `src/cardputer` and keep calling `net_start`, `net_push_mic`, `net_submit_task`, and `net_take_pcm`.
+`src/cardputer` is the ADV: the terminal, the TCA8418 keyboard, the ES8311 microphone and speaker. A later charm, a small wearable or pocket companion, would replace `src/cardputer` and keep calling `net_start`, `net_push_mic`, `net_submit_task`, and `net_take_pcm`. The pipeline has no display or keyboard types, so that board can stay screenless.
 
 ```mermaid
 sequenceDiagram
@@ -59,7 +54,7 @@ sequenceDiagram
   TTS-->>Card: play on speaker or headphones
 ```
 
-`/grok` in the default account mode uses that same webhook, with `"kind":"chat"` and a short `context` list, then waits for the ntfy reply. There is no token streaming. A spinner stays on the status line until the reply arrives.
+`/grok` in the default account mode uses that same webhook, with `"kind":"chat"` and the last four history messages as `context`, then waits for the ntfy reply. There is no token streaming. A spinner stays on the status line until the reply arrives.
 
 ```mermaid
 sequenceDiagram
@@ -115,7 +110,7 @@ That 1.1.1 keyboard API reports Fn, Opt, Enter, and backspace (`del`). It does n
 
 ### Speaker and headphone jack
 
-Playback is one I2S stream into the ES8311. On the schematic, ES8311 `OUTP` (net `DAC_P`) feeds the NS4150B and the PJ-342 jack. `HP_DET` turns the amp off through a 2N7002 when a plug is inserted, which is the behavior M5Stack documents: headphones disable the speaker amp. The codec headphone driver stays enabled, so the same samples should be heard in the speaker or in the jack. This was checked against the schematic and the M5Unified register write. It has not been listened to on a board.
+Playback is one I2S stream into the ES8311. On the schematic, ES8311 `OUTP` (net `DAC_P`) feeds the NS4150B and the PJ-342 jack. `HP_DET` turns the amp off through a 2N7002 when a plug is inserted, which is the behavior M5Stack documents: headphones disable the speaker amp. The codec headphone driver stays enabled, so the same samples should be heard in the speaker or in the jack. This was checked against the schematic and the M5Unified register write. The typed account-mode path has been run on a Cardputer-ADV. The jack itself has not been listened to.
 
 Chimes are short square waves. They do not use the network. Speech is optional and off by default.
 
@@ -130,7 +125,15 @@ pio device monitor
 
 Download mode, from M5Stack: power switch **OFF**, hold **G0**, plug in USB-C, release G0 after the board powers. Then upload.
 
-`pio test -e native` compiles the parsers on the host. It does not need the board. GitHub Actions runs that test, builds the firmware, and uploads `cardputer-grok-<version>.bin` (the version string is `kFirmwareVersion` in `src/logic/budget.h`). A tag named `v*` also attaches that file to a GitHub Release. The direct asset URL is what you add as an M5Launcher Favorite, for example `https://github.com/hypernova256/cardputer-grok/releases/download/v0.1.0/cardputer-grok-0.1.0.bin`.
+`pio test -e native` compiles the parsers on the host. It does not need the board. GitHub Actions runs that test, builds the firmware, and uploads an artifact named `cardputer-grok-<version>` whose file is `cardputer-grok-<version>.bin`. The version string is `kFirmwareVersion` in `src/logic/budget.h` (currently `0.1.0`).
+
+There is no GitHub Release. Download the bin from a successful run on the [Actions tab](https://github.com/hypernova256/cardputer-grok/actions), or with:
+
+```bash
+gh run download -R hypernova256/cardputer-grok -n cardputer-grok-<version>
+```
+
+`gh run download -R hypernova256/cardputer-grok` takes the latest artifact. Actions artifacts expire. When a `v*` tag is pushed, the workflow attaches that bin to a GitHub Release. That release asset is the stable URL for an M5Launcher Favorite. Tagged releases will come later. None is published.
 
 Turn speech off at compile time with `-DCARDPUTER_GROK_ENABLE_TTS=0` in `platformio.ini` if a build or a heap trace says the PCM path is too tight. Chimes stay either way.
 
@@ -140,10 +143,12 @@ The image Launcher installs is `.pio/build/cardputer-adv/firmware.bin`. It is on
 
 This is separate from the USB steps above. [M5Launcher](https://github.com/bmorcelli/Launcher) installs an app by copying a `.bin` onto the SD card and choosing Install. It accepts PlatformIO's app binary and creates or chooses the app partition itself.
 
+Get `cardputer-grok-<version>.bin` from the Actions artifact above. No release has been published, including `v0.1.0`.
+
 1. Format the card FAT32 with an MBR partition table.
 2. Copy `cardputer-grok-<version>.bin` onto the card. The same card holds `/cardputer-grok/config.json`.
 3. Boot Launcher. Open **SD**, select the file, choose **Install**. Or upload it from Launcher's web UI (WUI).
-4. The app image is 1,218,208 bytes (about 1.16 MiB). Launcher needs a free slot at least that large. Partitions are 64 KB aligned, so a 1280 KB slot (0x140000) still has about 90 KB free. Cardputer flash leaves about 6.5 MB for apps, so this is a small slot next to something like Bruce.
+4. The current CI image is 1,218,208 bytes (about 1.16 MiB). Launcher needs a free slot at least that large. Partitions are 64 KB aligned, so a 1280 KB slot (0x140000) still has about 90 KB free. Cardputer flash leaves about 6.5 MB for apps, so this is a small slot next to something like Bruce.
 
 USB flashing with `pio run -t upload` is still there if you want it. Download mode: power switch **OFF**, hold **G0**, plug in USB-C, release G0 after the board powers.
 
@@ -171,7 +176,7 @@ Copy `config.example.json` to the card as `/cardputer-grok/config.json`. FAT32. 
 }
 ```
 
-`mode` is `account` (the default) or `api`. `xai_api_key` is optional. With no key, push-to-talk and spoken replies stay off and the device shows `voice needs an xAI API key`. Chimes still play. No call is made to api.x.ai. With a key, voice works in either mode. `mode` `api` is the direct streaming chat path.
+`mode` is `account` (the default) or `api`. Account mode sends tasks and `/grok` through the routine webhook and does not need `xai_api_key` for text. `"mode": "api"` streams `/grok` from `api.x.ai` and refuses to send until the key is set (`api mode needs an xAI API key`). With no key, push-to-talk and spoken replies stay off and the device shows `voice needs an xAI API key`. Chimes still play. No call is made to api.x.ai. With a key, voice works in either mode.
 
 `ntfy_base_url` defaults to `https://ntfy.sh` and is the origin only, no path. `ntfy_token` is optional. The Authorization header is sent only when the token is non-empty, so a later self-hosted server can require one without a firmware change.
 
@@ -293,20 +298,22 @@ Streaming STT is used instead of uploading a whole clip. The microphone writes i
 
 TTS is PCM for the same reason. An MP3 decoder next to an open TLS session is the wrong trade on a chip with no PSRAM. The HTTP body is played as it arrives, in 512-sample blocks. `/voice` is off by default so a demo does not spend TTS quota until you ask. Compile it out with `CARDPUTER_GROK_ENABLE_TTS=0` if you need the flash or you see the low-heap warning.
 
-Chat history keeps the last eight messages, each cut to 180 characters. `max_tokens` is 100. Reasoning deltas are not printed; the status note says `think` until answer text arrives. The system prompt asks for one or two short sentences.
+Chat history keeps the last eight messages, each cut to 180 characters. Account mode attaches the last four of those as `context`. Api mode includes the stored history in the chat request, with `max_tokens` 100. In api mode, reasoning deltas are not printed; the status note says `think` until answer text arrives, and the system prompt asks for one or two short sentences.
 
 ## Memory
 
-Link-time size from `pio run -e cardputer-adv` on this tree:
+Host link size from `pio run -e cardputer-adv` on this tree (the GitHub Actions build of the current commit):
 
 | | |
 | --- | --- |
-| Static RAM | 116284 / 327680 bytes (35.5%) |
-| Flash | 1215761 / 3342336 bytes (36.4%) |
+| Static RAM | 118180 / 327680 bytes (36.1%) |
+| Flash | 1217845 / 3342336 bytes (36.4%) |
 
 The 32 KB microphone ring and the 8 KB PCM queue are in that static RAM. The CA bundle is in flash. Wi-Fi and mbedTLS allocate after boot, so those numbers are not the free heap during a call.
 
-The firmware prints `heap <tag> free=… min=…` on serial at boot, after Wi-Fi, and around each TLS job. `/status` shows the same free and minimum. A new TLS job is refused below 40 KB free. That floor is a guard, not a measurement from this hardware. Nothing here was run on a Cardputer, so there is no captured heap trace from a real handshake.
+The firmware prints `heap <tag> free=… min=…` on serial at boot, after Wi-Fi, and around each TLS job. `/status` shows the same free and minimum. A new TLS job is refused below 40 KB free (`kMinFreeHeapForTls`). That floor is a guard, not a measured watermark.
+
+On 10 December 2026 this firmware was built, installed with M5Launcher, and run end to end on a Cardputer-ADV in account mode: a typed request to a Grok Bot routine webhook, and the reply back through ntfy. Free-heap and minimum-heap figures from that run were not recorded. They are still to be measured on device.
 
 ## Security
 

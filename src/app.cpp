@@ -20,6 +20,7 @@
 
 #include <M5Cardputer.h>
 #include <esp_system.h>
+#include <mbedtls/platform_util.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -437,6 +438,7 @@ void app_on_ptt(bool down) {
     if (s_phase != Phase::Record) {
         return;
     }
+    audio_pump_mic();  // Blocks finished since the last loop belong to this recording.
     net_finish_stt();
     audio_use_speaker();
     s_phase = Phase::WaitStt;
@@ -644,6 +646,9 @@ void app_setup() {
         say_warn(err[0] ? err : "config failed");
         say("sd:/cardputer-grok/config.json");
     }
+    // The pipeline has its own copy. This one would stay on the loop task's
+    // stack, and a plain memset before return may be optimised away.
+    mbedtls_platform_zeroize(&cfg, sizeof cfg);
     say("type a task, or hold opt");
     if (s_cfg_ok && s_prefs.speak_replies && !net_has_api_key()) {
         voice_hint();
@@ -660,10 +665,7 @@ void app_loop() {
     keys_poll();
     drain_net();
     if (s_phase == Phase::Record) {
-        int16_t samples[800];
-        if (M5Cardputer.Mic.record(samples, 800, (uint32_t)kMicRateHz)) {
-            net_push_mic(samples, 800);
-        }
+        audio_pump_mic();
     } else {
         if (s_tts_wait && !audio_busy()) {
             if (!net_submit_tts(s_tts)) {
@@ -675,7 +677,5 @@ void app_loop() {
         audio_pump();
     }
     draw_frame();
-    if (s_phase != Phase::Record) {
-        delay(8);
-    }
+    delay(8);
 }

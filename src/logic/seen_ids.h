@@ -14,5 +14,7 @@ struct SeenIds {
 
 void seen_ids_init(SeenIds* s);
 
+bool seen_ids_has(const SeenIds* s, const char* id);
+
 // Returns true when `id` was already stored. A new id is stored.
 bool seen_ids_check(SeenIds* s, const char* id);

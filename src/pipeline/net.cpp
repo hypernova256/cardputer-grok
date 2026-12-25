@@ -25,7 +25,6 @@
 #include "line_buf.h"
 #include "ntfy.h"
 #include "redact.h"
-#include "seen_ids.h"
 #include "sse.h"
 #include "stt_event.h"
 #include "url.h"
@@ -85,7 +84,7 @@ static char s_stt_partial[kMaxTaskText + 1];
 static char s_stt_final[kMaxTaskText + 1];
 static bool s_stt_final_ready = false;
 
-static NetReply s_replies[4];
+static NetReply s_replies[kMaxPending];
 static int s_reply_n = 0;
 static char s_hook_id[8];
 static int s_hook_code = 0;
@@ -93,9 +92,8 @@ static bool s_hook_fresh = false;
 static char s_error[96];
 static bool s_error_fresh = false;
 
-static char s_cursor[40];
-static bool s_anchored = false;
-static SeenIds s_seen;
+static NtfyInbox s_inbox;
+static NtfyLines s_ntfy_lines;
 static char s_chat_ids[kMaxPending][8];
 static int s_chat_id_n = 0;
 // ntfy.sh refills one anonymous request per 5 seconds (burst 60).
@@ -185,7 +183,7 @@ static WiFiClientSecure& tls() {
     static WiFiClientSecure client;
     static bool ready = false;
     if (!ready) {
-        client.setHandshakeTimeout(12000);
+        client.setHandshakeTimeout(12);  // seconds, like setTimeout
         client.setTimeout(8);
         // Validates against the ESP-IDF root bundle. Never setInsecure.
         // Setting the bundle rebuilds an index, so do it once per boot.
@@ -463,37 +461,44 @@ static void join_url(char* dst, size_t cap, const char* base, const char* path) 
     snprintf(dst, cap, "%s%s", base, path);
 }
 
-static void remember_cursor(const char* id) {
-    if (id && id[0]) {
-        copy_str(s_cursor, sizeof s_cursor, id);
-    }
-}
-
 static void dispatch_note(const NtfyNote& note) {
-    if (seen_ids_check(&s_seen, note.ntfy_id)) {
-        return;
-    }
-    remember_cursor(note.ntfy_id);
-    if (!s_anchored) {
-        return;
-    }
     ReplyBody body;
-    reply_parse(note.body, &body);
-    if (body.kind == ReplyKind::Empty) {
+    if (!ntfy_inbox_accept(&s_inbox, note, &body)) {
         return;
     }
     if (body.has_id && consume_chat_id(body.id)) {
         hist_push("assistant", body.text);
     }
-    xSemaphoreTake(s_mu, portMAX_DELAY);
-    if (s_reply_n < 4) {
-        NetReply& slot = s_replies[s_reply_n++];
-        memset(&slot, 0, sizeof slot);
-        slot.has_id = body.has_id;
-        copy_str(slot.id, sizeof slot.id, body.id);
-        copy_str(slot.text, sizeof slot.text, body.text);
+    // The cursor has already moved past this note, so dropping it here would
+    // lose it. The main loop empties the queue every pass.
+    uint32_t start = millis();
+    for (;;) {
+        xSemaphoreTake(s_mu, portMAX_DELAY);
+        bool room = s_reply_n < kMaxPending;
+        if (room) {
+            NetReply& slot = s_replies[s_reply_n++];
+            memset(&slot, 0, sizeof slot);
+            slot.has_id = body.has_id;
+            copy_str(slot.id, sizeof slot.id, body.id);
+            copy_str(slot.text, sizeof slot.text, body.text);
+        }
+        xSemaphoreGive(s_mu);
+        if (room || millis() - start > 2000) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
-    xSemaphoreGive(s_mu);
+}
+
+static void ntfy_on_line(const char* line, void*) {
+    NtfyNote note;
+    if (ntfy_parse_line(line, &note) == NtfyKind::Message) {
+        dispatch_note(note);
+    }
+}
+
+static void ntfy_on_body(const uint8_t* data, size_t n, void*) {
+    ntfy_lines_write(&s_ntfy_lines, data, n, ntfy_on_line, 0);
 }
 
 struct Acc {
@@ -512,29 +517,27 @@ static void acc_add(const uint8_t* data, size_t n, void* ctx) {
     }
 }
 
-static int poll_ntfy(bool anchor_only) {
+static int poll_ntfy(bool quiet) {
     if (!s_cfg.ntfy_base_url[0] || !s_cfg.ntfy_topic[0]) {
         return 0;
     }
     char path[96];
-    const char* since = s_cursor[0] ? s_cursor : "latest";
-    if (!ntfy_poll_path(path, sizeof path, s_cfg.ntfy_topic, since)) {
+    if (!ntfy_poll_path(path, sizeof path, s_cfg.ntfy_topic, ntfy_inbox_since(&s_inbox))) {
         post_error("bad ntfy topic");
         return 0;
     }
     char url[240];
     join_url(url, sizeof url, s_cfg.ntfy_base_url, path);
-    Acc acc;
-    acc.len = 0;
-    acc.data[0] = 0;
-    BodyOut out{acc_add, &acc, false};
+    ntfy_lines_init(&s_ntfy_lines);
+    BodyOut out{ntfy_on_body, 0, false};
     char err[64];
+    err[0] = 0;
     int status = https_call("GET", url, 0, 0, 0, s_cfg.ntfy_token, 0, &out, 8000, err, sizeof err);
     if (status == 429) {
         return 429;
     }
     if (status == 0) {
-        if (!anchor_only) {
+        if (!quiet) {
             post_error(err[0] ? err : "ntfy failed");
         }
         return status;
@@ -547,26 +550,11 @@ static int poll_ntfy(bool anchor_only) {
         post_error("ntfy http error");
         return status;
     }
-    bool previous = s_anchored;
-    if (anchor_only) {
-        s_anchored = false;
-    }
-    LineBuf lines;
-    line_buf_init(&lines);
-    line_buf_write(
-        &lines, reinterpret_cast<const uint8_t*>(acc.data), acc.len,
-        [](const char* line, void*) {
-            NtfyNote note;
-            if (ntfy_parse_line(line, &note) == NtfyKind::Message) {
-                dispatch_note(note);
-            }
-        },
-        0);
-    if (anchor_only) {
-        s_anchored = true;
+    // A body that was cut short has not shown every old note yet. The next
+    // poll carries on from the cursor.
+    if (!err[0] && !s_inbox.anchored) {
+        ntfy_inbox_polled(&s_inbox);
         Serial.println("ntfy anchored");
-    } else {
-        s_anchored = previous || s_anchored;
     }
     s_rssi = WiFi.RSSI();
     return status;
@@ -723,6 +711,7 @@ static void do_webhook(const Job& job) {
     acc.data[0] = 0;
     BodyOut out{acc_add, &acc, false};
     char err[64];
+    ntfy_inbox_sent(&s_inbox, job.id);
     int status = https_call("POST", s_cfg.webhook_url, "application/json", s_cfg.webhook_header_name,
                             s_cfg.webhook_header_value, 0, body, &out, 12000, err, sizeof err);
     if (status == 0) {
@@ -769,6 +758,7 @@ static void do_account_chat(const Job& job) {
     acc.data[0] = 0;
     BodyOut out{acc_add, &acc, false};
     char err[64];
+    ntfy_inbox_sent(&s_inbox, job.id);
     int status = https_call("POST", s_cfg.webhook_url, "application/json", s_cfg.webhook_header_name,
                             s_cfg.webhook_header_value, 0, body, &out, 12000, err, sizeof err);
     if (status == 200) {
@@ -1182,9 +1172,11 @@ static void do_tts(const Job& job) {
 static void net_task(void*) {
     note_heap("net-start");
     connect_wifi();
-    seen_ids_init(&s_seen);
+    ntfy_inbox_init(&s_inbox);
+    uint32_t last_poll = 0;
     if (s_wifi.load()) {
         note_ntfy_status(poll_ntfy(true));
+        last_poll = millis();
     }
     for (;;) {
         if (WiFi.status() != WL_CONNECTED) {
@@ -1210,10 +1202,14 @@ static void net_task(void*) {
             s_busy = false;
             continue;
         }
-        static uint32_t last_poll = 0;
-        if (s_pending.load() > 0 && s_wifi.load() && millis() - last_poll > s_poll_ms) {
+        // Nothing is waiting, but the first poll failed or Wi-Fi came up late.
+        // Try again slowly: each try holds up the job queue.
+        bool waiting = s_pending.load() > 0;
+        bool unanchored = !s_inbox.anchored && s_cfg.ntfy_topic[0];
+        uint32_t gap = waiting || s_poll_ms > 60000 ? s_poll_ms : 60000;
+        if ((waiting || unanchored) && s_wifi.load() && millis() - last_poll > gap) {
             s_busy = true;
-            note_ntfy_status(poll_ntfy(false));
+            note_ntfy_status(poll_ntfy(!waiting));
             s_busy = false;
             last_poll = millis();
         }

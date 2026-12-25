@@ -27,6 +27,12 @@ static constexpr int kHistoryTurns = 4;
 static constexpr int kHistoryChars = 180;
 static constexpr int kTtsMaxChars = 320;
 static constexpr int kReplyChars = 320;
+// One ntfy line, and the message inside it. The reply is JSON inside JSON, so
+// a quote or newline costs up to four bytes in the line. A longer line is cut,
+// not dropped: the id and the start of the text are at the front, and only
+// kReplyChars of the text are shown.
+static constexpr int kNtfyLineChars = 2560;
+static constexpr int kNtfyBodyChars = 1024;
 static constexpr int kScrollCols = 40;
 static constexpr int kChatMaxTokens = 100;
 

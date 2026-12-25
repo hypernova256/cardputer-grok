@@ -1,7 +1,11 @@
 #include <unity.h>
 
+#include <ArduinoJson.h>
 #include <stdio.h>
 #include <string.h>
+
+#include <string>
+#include <vector>
 
 #include "buf.h"
 #include "chat_body.h"
@@ -290,6 +294,150 @@ static void test_ntfy_and_reply(void) {
     TEST_ASSERT_FALSE(ntfy_poll_path(path, sizeof path, "cardputer", "bad since"));
 }
 
+static std::string ntfy_line(const std::string& id, const std::string& message) {
+    // Built with ArduinoJson so the inner JSON is escaped the way ntfy does it.
+    JsonDocument doc;
+    doc["id"] = id;
+    doc["time"] = 1766620800;
+    doc["expires"] = 1766664000;
+    doc["event"] = "message";
+    doc["topic"] = "cg-0123456789abcdef0123456789abcdef";
+    doc["message"] = message;
+    std::string line;
+    serializeJson(doc, line);
+    return line;
+}
+
+static std::string reply_json(const std::string& id, const std::string& text) {
+    JsonDocument doc;
+    doc["id"] = id;
+    doc["text"] = text;
+    std::string body;
+    serializeJson(doc, body);
+    return body;
+}
+
+static std::vector<ReplyBody> g_replies;
+
+// Same path as the firmware: body bytes in small reads, lines, notes, inbox.
+static void feed_poll(NtfyInbox* in, const std::string& body) {
+    static NtfyLines lines;
+    ntfy_lines_init(&lines);
+    g_replies.clear();
+    for (size_t i = 0; i < body.size(); i += 128) {
+        size_t n = body.size() - i < 128 ? body.size() - i : 128;
+        ntfy_lines_write(&lines, (const uint8_t*)body.data() + i, n,
+                         [](const char* line, void* ctx) {
+                             NtfyNote note;
+                             ReplyBody reply;
+                             if (ntfy_parse_line(line, &note) == NtfyKind::Message &&
+                                 ntfy_inbox_accept((NtfyInbox*)ctx, note, &reply)) {
+                                 g_replies.push_back(reply);
+                             }
+                         },
+                         in);
+    }
+}
+
+static void test_long_replies(void) {
+    NtfyInbox in;
+    ntfy_inbox_init(&in);
+    ntfy_inbox_polled(&in);
+
+    // The README's documented size, with quotes and newlines in it.
+    std::string text;
+    while (text.size() < 299) text += text.size() % 20 == 19 ? '"' : text.size() % 31 == 30 ? '\n' : 'a';
+    feed_poll(&in, ntfy_line("m1", reply_json("ab12", text)) + "\n");
+    TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("ab12", g_replies[0].id);
+    TEST_ASSERT_EQUAL_STRING(text.c_str(), g_replies[0].text);
+
+    // From just over the screen size to past ntfy's 4096-byte limit: always
+    // delivered, matched, and marked as cut. The next line still arrives.
+    for (size_t size : {320, 400, 990, 1000, 1024, 1500, 2300, 2400, 2560, 4096, 9000}) {
+        std::string long_text(size, 'b');
+        std::string next = "n" + std::to_string(size);
+        feed_poll(&in, ntfy_line("m" + std::to_string(size), reply_json("ab12", long_text)) + "\n" +
+                           ntfy_line(next, reply_json("cd34", "after")) + "\n");
+        TEST_ASSERT_EQUAL_INT(2, (int)g_replies.size());
+        TEST_ASSERT_TRUE(g_replies[0].has_id);
+        TEST_ASSERT_EQUAL_STRING("ab12", g_replies[0].id);
+        TEST_ASSERT_EQUAL_STRING((std::string(kReplyChars - 4, 'b') + "...").c_str(), g_replies[0].text);
+        TEST_ASSERT_EQUAL_STRING("cd34", g_replies[1].id);
+        TEST_ASSERT_EQUAL_STRING(next.c_str(), in.cursor);
+    }
+
+    // Escapes take the most room: every character here costs four in the line.
+    feed_poll(&in, ntfy_line("q1", reply_json("ab12", std::string(3000, '"'))) + "\n");
+    TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING((std::string(kReplyChars - 4, '"') + "...").c_str(), g_replies[0].text);
+
+    // A cut never leaves half a character, at any offset.
+    for (int pad = 0; pad < 4; ++pad) {
+        std::string emoji(pad, 'x');
+        for (int i = 0; i < 700; ++i) emoji += "\xF0\x9F\x98\x80";
+        feed_poll(&in, ntfy_line("e" + std::to_string(pad), reply_json("ab12", emoji)) + "\n");
+        TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+        std::string got = g_replies[0].text;
+        TEST_ASSERT_EQUAL_INT(0, (int)((got.size() - 3 - pad) % 4));
+        TEST_ASSERT_EQUAL_STRING("...", got.substr(got.size() - 3).c_str());
+    }
+
+    // \\u escapes, in a body long enough to be cut.
+    std::string escaped = "{\"id\":\"ab12\",\"text\":\"";
+    for (int i = 0; i < 400; ++i) escaped += "\\u00e9";
+    feed_poll(&in, ntfy_line("u1", escaped + "\"}") + "\n");
+    TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("ab12", g_replies[0].id);
+    TEST_ASSERT_EQUAL_MEMORY("\xC3\xA9\xC3\xA9", g_replies[0].text, 4);
+    TEST_ASSERT_EQUAL_STRING("...", g_replies[0].text + strlen(g_replies[0].text) - 3);
+
+    NtfyNote note;
+    TEST_ASSERT_EQUAL(NtfyKind::Malformed, ntfy_parse_line("{\"id\":\"x\",\"event\":\"mess", &note));
+    ReplyBody reply;
+    TEST_ASSERT_EQUAL(ReplyKind::Plain, reply_parse("{not json", &reply));
+    TEST_ASSERT_EQUAL(ReplyKind::Plain, reply_parse("{", &reply));
+}
+
+static void test_inbox(void) {
+    std::string stale = ntfy_line("old1", reply_json("9999", "yesterday")) + "\n";
+    std::string mine = ntfy_line("new1", reply_json("ab12", "it is up")) + "\n";
+    std::string plain = ntfy_line("new2", "plain answer") + "\n";
+
+    // Normal boot: the note already on the topic is skipped, the reply shown.
+    NtfyInbox in;
+    ntfy_inbox_init(&in);
+    TEST_ASSERT_EQUAL_STRING("latest", ntfy_inbox_since(&in));
+    feed_poll(&in, stale);
+    ntfy_inbox_polled(&in);
+    TEST_ASSERT_EQUAL_INT(0, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("old1", ntfy_inbox_since(&in));
+    ntfy_inbox_sent(&in, "ab12");
+    feed_poll(&in, stale + mine + plain);
+    TEST_ASSERT_EQUAL_INT(2, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("it is up", g_replies[0].text);
+    TEST_ASSERT_EQUAL_STRING("plain answer", g_replies[1].text);
+
+    // The boot poll failed, so ntfy_inbox_polled was never called. The reply
+    // still arrives, and the stale note still does not.
+    ntfy_inbox_init(&in);
+    ntfy_inbox_sent(&in, "ab12");
+    TEST_ASSERT_EQUAL_STRING("all", ntfy_inbox_since(&in));
+    feed_poll(&in, stale + mine);
+    TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("ab12", g_replies[0].id);
+    ntfy_inbox_polled(&in);
+    feed_poll(&in, mine + plain);
+    TEST_ASSERT_EQUAL_INT(1, (int)g_replies.size());
+    TEST_ASSERT_EQUAL_STRING("plain answer", g_replies[0].text);
+
+    // An empty topic at boot leaves no cursor. Everything after it is new.
+    ntfy_inbox_init(&in);
+    feed_poll(&in, "");
+    ntfy_inbox_polled(&in);
+    TEST_ASSERT_EQUAL_STRING("all", ntfy_inbox_since(&in));
+}
+
 static void test_match(void) {
     Task tasks[kMaxPending];
     memset(tasks, 0, sizeof tasks);
@@ -430,6 +578,8 @@ int main(int, char**) {
     RUN_TEST(test_sse);
     RUN_TEST(test_stt);
     RUN_TEST(test_ntfy_and_reply);
+    RUN_TEST(test_long_replies);
+    RUN_TEST(test_inbox);
     RUN_TEST(test_match);
     RUN_TEST(test_screen);
     RUN_TEST(test_redact);

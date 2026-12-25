@@ -17,6 +17,14 @@ static size_t s_chime_len = 0;
 static int16_t s_play[3][512];
 static int s_play_i = 0;
 
+// Mic.record() only queues a pointer; the driver's task fills the block later.
+// The blocks therefore have to be static, and one is read only after the
+// driver has let go of it. Two are enough: the driver queues at most two.
+static constexpr size_t kMicBlockSamples = 800;  // 50 ms
+static int16_t s_mic_block[2][kMicBlockSamples];
+static size_t s_mic_oldest = 0;
+static size_t s_mic_queued = 0;
+
 // Headphone jack: the ES8311 OUTP net (DAC_P on the ADV schematic) feeds the
 // NS4150B amp and the PJ-342 jack. HP_DET turns the amp off through a 2N7002
 // when a plug is inserted. M5Unified's ADV speaker callback also sets ES8311
@@ -92,9 +100,29 @@ void audio_use_mic() {
         M5Cardputer.Speaker.end();
     }
     if (!M5Cardputer.Mic.isRunning()) {
+        s_mic_oldest = s_mic_queued = 0;
         M5Cardputer.Mic.begin();
     }
     s_speaker = false;
+}
+
+void audio_pump_mic() {
+    if (s_speaker) {
+        return;
+    }
+    // The driver fills blocks in the order they were queued.
+    while (s_mic_queued > M5Cardputer.Mic.isRecording()) {
+        net_push_mic(s_mic_block[s_mic_oldest], kMicBlockSamples);
+        s_mic_oldest ^= 1;
+        --s_mic_queued;
+    }
+    while (s_mic_queued < 2) {
+        int16_t* block = s_mic_block[(s_mic_oldest + s_mic_queued) & 1];
+        if (!M5Cardputer.Mic.record(block, kMicBlockSamples, (uint32_t)kMicRateHz)) {
+            return;
+        }
+        ++s_mic_queued;
+    }
 }
 
 void audio_request_chime(Chime chime, bool enabled) {

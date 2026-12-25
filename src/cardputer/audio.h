@@ -21,6 +21,10 @@ int audio_level();
 void audio_use_speaker();
 void audio_use_mic();
 
+// Call every loop while recording. Hands finished blocks to the pipeline and
+// keeps the driver supplied with empty ones. Never blocks.
+void audio_pump_mic();
+
 void audio_request_chime(Chime chime, bool enabled);
 void audio_pump();
 bool audio_busy();

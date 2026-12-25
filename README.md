@@ -259,6 +259,8 @@ curl -s \
   "$NTFY_URL"
 ```
 
+The device shows the first 319 characters. A longer reply still arrives and ends in `...`.
+
 HTTP 200 from the webhook means the run was accepted. It does not mean the run finished. The Cardputer shows `queued ab12` and waits. The reply is done when ntfy delivers a body whose `id` matches. If the body is plain text, it is matched only when exactly one task is waiting. Anything else is shown and left unmatched, so two in-flight tasks cannot get crossed.
 
 ## ntfy
@@ -273,7 +275,7 @@ Prefix it, for example `cg-` plus those 32 hex characters, so it does not collid
 
 To move to a self-hosted server later, change `ntfy_base_url` to that origin and set `ntfy_token`. The device sends `Authorization: Bearer <token>` only when the token is non-empty. Leave the token empty on ntfy.sh.
 
-The device polls `GET /<topic>/json?poll=1&since=<last id>` ([subscribe API](https://docs.ntfy.sh/subscribe/api/)). `poll=1` returns the cache and closes, which is a normal request. Polling runs only while something is waiting, every 15 seconds. On boot it reads `since=latest` once and ignores that message.
+The device polls `GET /<topic>/json?poll=1&since=<last id>` ([subscribe API](https://docs.ntfy.sh/subscribe/api/)). `poll=1` returns the cache and closes, which is a normal request. Polling runs only while something is waiting, every 15 seconds. On boot it reads `since=latest` once and ignores that message. If that first poll fails, the device keeps trying, and until one works it shows only replies whose `id` it has sent since boot.
 
 [ntfy.sh limits](https://docs.ntfy.sh/publish/#limitations) allow an anonymous visitor a burst of 60 requests, then a refill of one request every 5 seconds. Fifteen seconds is one request per 15 seconds, a third of that sustained rate, and only while a task or chat is in flight. The daily message cap on ntfy.sh is 250 published messages, which is the routine's posts, not these polls. HTTP 429 doubles the wait, up to two minutes, then the gap returns to 15 seconds after a successful poll.
 

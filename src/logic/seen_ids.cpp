@@ -9,7 +9,7 @@ void seen_ids_init(SeenIds* s) {
     memset(s, 0, sizeof *s);
 }
 
-bool seen_ids_check(SeenIds* s, const char* id) {
+bool seen_ids_has(const SeenIds* s, const char* id) {
     if (!s || !id || !id[0]) {
         return false;
     }
@@ -18,6 +18,16 @@ bool seen_ids_check(SeenIds* s, const char* id) {
         if (strcmp(s->ids[i], id) == 0) {
             return true;
         }
+    }
+    return false;
+}
+
+bool seen_ids_check(SeenIds* s, const char* id) {
+    if (!s || !id || !id[0]) {
+        return false;
+    }
+    if (seen_ids_has(s, id)) {
+        return true;
     }
     size_t i = 0;
     for (; i + 1 < sizeof s->ids[0] && id[i]; ++i) {

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "budget.h"
 #include "config_parse.h"
 
 #include <stddef.h>
@@ -46,7 +47,7 @@ bool net_pcm_waiting();
 struct NetReply {
     bool has_id;
     char id[8];
-    char text[320];
+    char text[kReplyChars];
 };
 
 bool net_take_reply(NetReply* out);

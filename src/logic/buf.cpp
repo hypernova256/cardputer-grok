@@ -78,3 +78,15 @@ void copy_str(char* dst, size_t cap, const char* src) {
     }
     dst[i] = 0;
 }
+
+void copy_clipped(char* dst, size_t cap, const char* src) {
+    copy_str(dst, cap, src);
+    if (!src || cap < 4 || strlen(src) < cap) {
+        return;
+    }
+    size_t end = cap - 4;
+    while (end > 0 && ((unsigned char)src[end] & 0xC0) == 0x80) {
+        --end;
+    }
+    memcpy(dst + end, "...", 4);
+}
